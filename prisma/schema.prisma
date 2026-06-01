@@ -1,0 +1,116 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Owner {
+  id              String      @id @default(cuid())
+  name            String?
+  mobile          String      @unique
+  institute_name  String?
+  logo_url        String?
+  upi_id          String?
+  plan            Plan        @default(TRIAL)
+  plan_expiry     DateTime?
+  razorpay_sub_id String?
+  created_at      DateTime    @default(now())
+  updated_at      DateTime    @updatedAt
+  batches         Batch[]
+  students        Student[]
+  fees            FeeRecord[]
+  reminders       Reminder[]
+}
+
+model Batch {
+  id         String    @id @default(cuid())
+  owner_id   String
+  name       String
+  timing     String?
+  subject    String?
+  status     Status    @default(ACTIVE)
+  created_at DateTime  @default(now())
+  updated_at DateTime  @updatedAt
+  owner      Owner     @relation(fields: [owner_id], references: [id])
+  students   Student[]
+}
+
+model Student {
+  id             String      @id @default(cuid())
+  owner_id       String
+  batch_id       String?
+  name           String
+  parent_mobile  String
+  default_fee    Decimal     @db.Decimal(10,2)
+  status         Status      @default(ACTIVE)
+  admission_date DateTime    @default(now())
+  created_at     DateTime    @default(now())
+  updated_at     DateTime    @updatedAt
+  owner          Owner       @relation(fields: [owner_id], references: [id])
+  batch          Batch?      @relation(fields: [batch_id], references: [id])
+  fees           FeeRecord[]
+  reminders      Reminder[]
+}
+
+model FeeRecord {
+  id             String       @id @default(cuid())
+  student_id     String
+  owner_id       String
+  month_from     Int
+  year_from      Int
+  month_to       Int
+  year_to        Int
+  months_covered Int          @default(1)
+  amount_due     Decimal      @db.Decimal(10,2)
+  discount       Decimal      @default(0) @db.Decimal(10,2)
+  amount_paid    Decimal      @default(0) @db.Decimal(10,2)
+  payment_date   DateTime?
+  payment_mode   PaymentMode?
+  receipt_url    String?
+  receipt_number String?      @unique
+  notes          String?
+  status         FeeStatus    @default(PENDING)
+  created_at     DateTime     @default(now())
+  updated_at     DateTime     @updatedAt
+  student        Student      @relation(fields: [student_id], references: [id])
+  owner          Owner        @relation(fields: [owner_id], references: [id])
+  reminders      Reminder[]
+}
+
+model Reminder {
+  id            String    @id @default(cuid())
+  student_id    String
+  owner_id      String
+  fee_record_id String
+  sent_at       DateTime  @default(now())
+  channel       String    @default("whatsapp")
+  message       String?
+  student       Student   @relation(fields: [student_id], references: [id])
+  owner         Owner     @relation(fields: [owner_id], references: [id])
+  fee_record    FeeRecord @relation(fields: [fee_record_id], references: [id])
+}
+
+enum Plan {
+  TRIAL
+  STARTER
+  GROWTH
+}
+
+enum Status {
+  ACTIVE
+  INACTIVE
+}
+
+enum FeeStatus {
+  PENDING
+  PARTIAL
+  PAID
+}
+
+enum PaymentMode {
+  CASH
+  UPI
+  BANK_TRANSFER
+}
