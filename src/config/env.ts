@@ -20,6 +20,15 @@ const schema = z.object({
 
   // Public app URL for magic links
   APP_URL: z.string().url().default('https://app.feeflow.in'),
+
+  // Razorpay (optional — omit to use mock billing)
+  RAZORPAY_KEY_ID: z.string().optional(),
+  RAZORPAY_KEY_SECRET: z.string().optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().default('mock_webhook_secret'),
+
+  // Twilio (optional — omit to use mock OTP 123456)
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
 });
 
 export const env = schema.parse(process.env);
