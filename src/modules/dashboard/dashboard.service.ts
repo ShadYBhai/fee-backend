@@ -1,7 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import type { DashboardQuery } from './dashboard.schema';
-import { autoGenerateMonthlyFees } from '../fees/auto-generate';
 
 export async function getDashboard(ownerId: string, query: DashboardQuery) {
   const { month, year } = query;
@@ -13,21 +12,10 @@ export async function getDashboard(ownerId: string, query: DashboardQuery) {
   // multi-month ranges:
   const monthFilter: Prisma.FeeRecordWhereInput = {
     owner_id: ownerId,
-    OR: [
-      // Single-year range: both endpoints in same year
-      {
-        year_from: year,
-        year_to: year,
-        month_from: { lte: month },
-        month_to: { gte: month },
-      },
-      // Spans multiple years — year_from < year < year_to (fully inside)
-      { year_from: { lt: year }, year_to: { gt: year } },
-      // Starts before, ends in this year at or after this month
-      { year_from: { lt: year }, year_to: year, month_to: { gte: month } },
-      // Starts in this year at or before this month, ends after
-      { year_from: year, month_from: { lte: month }, year_to: { gt: year } },
-    ],
+    year_from: { lte: year },
+    year_to: { gte: year },
+    month_from: { lte: month },
+    month_to: { gte: month },
   };
 
   // Run all queries in parallel
@@ -127,9 +115,6 @@ export async function getThisMonth(ownerId: string) {
   const now = new Date();
   const month = now.getMonth() + 1;
   const year = now.getFullYear();
-
-  // Auto-generate records for any student that doesn't have one yet
-  await autoGenerateMonthlyFees(month, year);
 
   // Fetch all active students with their fee record for this month
   const students = await prisma.student.findMany({

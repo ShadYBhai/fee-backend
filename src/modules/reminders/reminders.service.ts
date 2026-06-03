@@ -4,6 +4,9 @@ import { AppError } from '../../utils/app-error';
 import { monthName } from '../../utils/date';
 import { formatMoney } from '../../utils/money';
 import { generateWhatsAppLink } from '../../utils/whatsapp-message';
+import { generateMagicToken } from '../../lib/jwt';
+import { sendWatiTemplate } from '../../lib/wati';
+import { env } from '../../config/env';
 import type { GenerateReminderInput, GenerateBulkReminderInput, ListRemindersQuery } from './reminders.schema';
 
 // ── Build reminder message ─────────────────────────────────────────────────────
@@ -14,10 +17,12 @@ function buildReminderMessage(
   month: number,
   year: number,
   instituteName: string,
+  ownerMobile?: string | null,
   upiId?: string | null,
 ): string {
+  const callLine = ownerMobile ? `\nCall: *${ownerMobile}*` : '';
   const upiLine = upiId ? `\nPay via UPI: *${upiId}*` : '';
-  return `Dear Parent,\n\n*${formatMoney(amountPending)}* fees pending for *${studentName}* — ${monthName(month)} ${year}.\n${upiLine}\nPlease pay at the earliest. 🙏\n— ${instituteName}`;
+  return `Dear Parent,\n\n*${formatMoney(amountPending)}* fee for *${studentName}* is pending for ${monthName(month)} ${year}.\nPlease contact *${instituteName}*.${callLine}${upiLine}\nThank you. 🙏`;
 }
 
 // ── Single reminder ────────────────────────────────────────────────────────────
@@ -44,6 +49,7 @@ export async function generateReminder(ownerId: string, input: GenerateReminderI
     feeRecord.month_from,
     feeRecord.year_from,
     owner.institute_name ?? 'Your Coaching Center',
+    owner.mobile,
     owner.upi_id,
   );
 
@@ -106,6 +112,7 @@ export async function generateBulkReminders(ownerId: string, input: GenerateBulk
         feeRecord.month_from,
         feeRecord.year_from,
         owner.institute_name ?? 'Your Coaching Center',
+        owner.mobile,
         owner.upi_id,
       );
       const whatsappLink = generateWhatsAppLink(feeRecord.student.parent_mobile, message);
@@ -160,4 +167,128 @@ export async function listReminders(ownerId: string, query: ListRemindersQuery) 
   ]);
 
   return { reminders, total, page, limit, pages: Math.ceil(total / limit) };
+}
+
+// ── Monthly summary (used by magic link) ─────────────────────────────────────
+
+export interface MonthlySummaryStudent {
+  student_id: string;
+  student_name: string;
+  parent_mobile: string;
+  batch_name: string | null;
+  fee_record_id: string;
+  status: string;
+  amount_due: number;
+  discount: number;
+  amount_paid: number;
+  balance: number;
+  whatsapp_link: string;
+}
+
+export async function getMonthlySummary(ownerId: string, month: number, year: number) {
+  const owner = await prisma.owner.findUnique({ where: { id: ownerId } });
+  if (!owner) throw new AppError('NOT_FOUND', 'Owner not found.');
+
+  const feeRecords = await prisma.feeRecord.findMany({
+    where: {
+      owner_id: ownerId,
+      status: { in: ['PENDING', 'PARTIAL'] },
+      month_from: { lte: month },
+      month_to: { gte: month },
+      year_from: { lte: year },
+      year_to: { gte: year },
+    },
+    include: {
+      student: {
+        select: {
+          id: true, name: true, parent_mobile: true, status: true,
+          batch: { select: { name: true } },
+        },
+      },
+    },
+    orderBy: [{ student: { name: 'asc' } }],
+  });
+
+  const active = feeRecords.filter((f) => f.student.status === 'ACTIVE');
+
+  const students: MonthlySummaryStudent[] = active.map((f) => {
+    const amountDue = Number(f.amount_due);
+    const discount = Number(f.discount);
+    const amountPaid = Number(f.amount_paid);
+    const balance = amountDue - discount - amountPaid;
+    const message = buildReminderMessage(
+      f.student.name, balance, f.month_from, f.year_from,
+      owner.institute_name ?? 'Your Coaching Center', owner.mobile, owner.upi_id,
+    );
+    return {
+      student_id: f.student_id,
+      student_name: f.student.name,
+      parent_mobile: f.student.parent_mobile,
+      batch_name: f.student.batch?.name ?? null,
+      fee_record_id: f.id,
+      status: f.status,
+      amount_due: amountDue,
+      discount,
+      amount_paid: amountPaid,
+      balance,
+      whatsapp_link: generateWhatsAppLink(f.student.parent_mobile, message),
+    };
+  });
+
+  const totalBalance = students.reduce((sum, s) => sum + s.balance, 0);
+
+  return {
+    month,
+    year,
+    month_name: monthName(month),
+    pending_count: students.length,
+    total_pending: totalBalance,
+    institute_name: owner.institute_name ?? 'Your Coaching Center',
+    students,
+  };
+}
+
+// ── Send monthly summary to owner via Wati ────────────────────────────────────
+
+export async function sendSummaryToOwner(ownerId: string, month: number, year: number) {
+  const owner = await prisma.owner.findUnique({ where: { id: ownerId } });
+  if (!owner) throw new AppError('NOT_FOUND', 'Owner not found.');
+  if (!owner.mobile) throw new AppError('VALIDATION_ERROR', 'Owner mobile not set.');
+
+  const summary = await getMonthlySummary(ownerId, month, year);
+  const magicToken = generateMagicToken(ownerId, month, year);
+  const magicLink = `${env.APP_URL}/reminders?token=${magicToken}`;
+
+  const sent = await sendWatiTemplate(owner.mobile, 'owner_monthly_summary', [
+    { name: 'owner_name', value: owner.name ?? '' },
+    { name: 'institute_name', value: owner.institute_name ?? 'Your Institute' },
+    { name: 'month_year', value: `${monthName(month)} ${year}` },
+    { name: 'pending_count', value: String(summary.pending_count) },
+    { name: 'total_pending', value: formatMoney(summary.total_pending) },
+    { name: 'magic_link', value: magicLink },
+  ]);
+
+  return { sent, magic_link: magicLink, pending_count: summary.pending_count };
+}
+
+// ── Export CSV ────────────────────────────────────────────────────────────────
+
+export async function exportMonthlyCSV(ownerId: string, month: number, year: number): Promise<string> {
+  const summary = await getMonthlySummary(ownerId, month, year);
+
+  const header = 'Student Name,Parent Mobile,Batch,Status,Fee Charged,Discount,Paid,Balance Due';
+  const rows = summary.students.map((s) =>
+    [
+      `"${s.student_name}"`,
+      s.parent_mobile,
+      `"${s.batch_name ?? ''}"`,
+      s.status,
+      s.amount_due,
+      s.discount,
+      s.amount_paid,
+      s.balance,
+    ].join(','),
+  );
+
+  return [header, ...rows].join('\n');
 }

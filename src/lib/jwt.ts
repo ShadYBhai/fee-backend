@@ -20,3 +20,22 @@ export function generateRefreshToken(ownerId: string): string {
 export function verifyToken(token: string): TokenPayload {
   return jwt.verify(token, env.JWT_SECRET) as TokenPayload;
 }
+
+export interface MagicTokenPayload {
+  ownerId: string;
+  month: number;
+  year: number;
+  type: 'magic_reminder';
+}
+
+export function generateMagicToken(ownerId: string, month: number, year: number): string {
+  return sign({ ownerId, month, year, type: 'magic_reminder' }, env.JWT_SECRET, { expiresIn: '7d' });
+}
+
+export function verifyMagicToken(token: string): MagicTokenPayload {
+  const payload = jwt.verify(token, env.JWT_SECRET) as MagicTokenPayload;
+  if (payload.type !== 'magic_reminder') {
+    throw new Error('Invalid token type');
+  }
+  return payload;
+}

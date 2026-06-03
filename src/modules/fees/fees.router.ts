@@ -10,4 +10,5 @@ feesRouter.get('/', FeeController.listFees);
 feesRouter.get('/:id', FeeController.getFeeRecord);
 feesRouter.get('/:id/receipt', FeeController.downloadReceipt);
 feesRouter.post('/', FeeController.recordFee);
+feesRouter.post('/bulk', FeeController.recordBulkFees);
 feesRouter.patch('/:id', FeeController.updateFeeRecord);

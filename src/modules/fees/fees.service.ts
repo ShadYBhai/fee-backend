@@ -5,7 +5,7 @@ import { prisma } from '../../lib/prisma';
 import { AppError } from '../../utils/app-error';
 import { generateReceiptPDF } from '../../utils/pdf-receipt';
 import { generateReceiptNumber } from '../../utils/receipt-number';
-import type { RecordFeeInput, UpdateFeeInput, ListFeesQuery } from './fees.schema';
+import type { RecordFeeInput, BulkRecordFeeInput, UpdateFeeInput, ListFeesQuery } from './fees.schema';
 
 // ── Fee status calculator ─────────────────────────────────────────────────────
 
@@ -45,10 +45,10 @@ export async function listFees(ownerId: string, query: ListFeesQuery) {
     ...(status ? { status } : {}),
     ...(month && year
       ? {
-          OR: [
-            { month_from: { lte: month }, month_to: { gte: month }, year_from: year, year_to: year },
-            { year_from: { lte: year }, year_to: { gte: year } },
-          ],
+          year_from: { lte: year },
+          year_to: { gte: year },
+          month_from: { lte: month },
+          month_to: { gte: month },
         }
       : {}),
   };
@@ -192,6 +192,103 @@ export async function getReceiptPath(ownerId: string, feeId: string): Promise<st
   if (!fee) throw new AppError('NOT_FOUND', 'Fee record not found.');
   if (!fee.receipt_url) throw new AppError('NOT_FOUND', 'Receipt not yet generated for this fee record.');
   return fee.receipt_url;
+}
+
+// ── Bulk record payments ──────────────────────────────────────────────────────
+
+export async function recordBulkFees(ownerId: string, data: BulkRecordFeeInput) {
+  const monthsCovered = calcMonthsCovered(
+    data.month_from, data.year_from,
+    data.month_to, data.year_to,
+  );
+
+  // Verify all students belong to owner and are active
+  const students = await prisma.student.findMany({
+    where: { id: { in: data.student_ids }, owner_id: ownerId },
+    include: { owner: true },
+  });
+
+  const found = new Set(students.map((s) => s.id));
+  const missing = data.student_ids.filter((id) => !found.has(id));
+  if (missing.length > 0) {
+    throw new AppError('NOT_FOUND', `Students not found: ${missing.join(', ')}`);
+  }
+  const inactive = students.filter((s) => s.status === 'INACTIVE');
+  if (inactive.length > 0) {
+    throw new AppError('STUDENT_INACTIVE', `Inactive students: ${inactive.map((s) => s.name).join(', ')}`);
+  }
+
+  const paymentDate = data.payment_date ?? new Date();
+  const discount = Number(data.discount ?? 0);
+
+  // Find students who already have a fee record for this period
+  const existingRecords = await prisma.feeRecord.findMany({
+    where: {
+      owner_id: ownerId,
+      student_id: { in: students.map((s) => s.id) },
+      year_from: { lte: data.year_to },
+      year_to: { gte: data.year_from },
+      month_from: { lte: data.month_to },
+      month_to: { gte: data.month_from },
+    },
+    select: { student_id: true, status: true },
+  });
+  const alreadyRecorded = new Map(existingRecords.map((r) => [r.student_id, r.status]));
+
+  const skipped: Array<{ student_id: string; student_name: string; reason: string }> = [];
+  const toCreate = students.filter((s) => {
+    const existing = alreadyRecorded.get(s.id);
+    if (existing) {
+      skipped.push({
+        student_id: s.id,
+        student_name: s.name,
+        reason: existing === 'PAID' ? 'Already paid' : 'Has existing record — record individually',
+      });
+      return false;
+    }
+    return true;
+  });
+
+  const created = await Promise.all(
+    toCreate.map(async (student) => {
+      const amountDue = Number(student.default_fee) * monthsCovered;
+      // Bulk always records full payment per student
+      const amountPaid = Math.max(0, amountDue - discount);
+      const status: FeeStatus = 'PAID';
+
+      const fee = await prisma.feeRecord.create({
+        data: {
+          student_id: student.id,
+          owner_id: ownerId,
+          month_from: data.month_from,
+          year_from: data.year_from,
+          month_to: data.month_to,
+          year_to: data.year_to,
+          months_covered: monthsCovered,
+          amount_due: amountDue,
+          discount,
+          amount_paid: amountPaid,
+          payment_mode: data.payment_mode ?? null,
+          payment_date: paymentDate,
+          notes: data.notes ?? null,
+          status,
+        },
+        include: { student: { select: { id: true, name: true } } },
+      });
+
+      if (status === 'PAID') {
+        try {
+          await generateAndSaveReceipt(fee.id, ownerId, student, fee, paymentDate);
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      return { fee_id: fee.id, student_id: student.id, student_name: student.name, status };
+    }),
+  );
+
+  return { count: created.length, records: created, skipped };
 }
 
 // ── Internal: generate and save receipt ──────────────────────────────────────

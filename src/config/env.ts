@@ -13,6 +13,13 @@ const schema = z.object({
   // Comma-separated allowed origins, e.g. "https://feeflow.vercel.app,http://localhost:5173"
   // Set to * to allow all origins (not recommended in production)
   CORS_ORIGIN: z.string().default('*'),
+
+  // Wati WhatsApp Business API (optional — omit to disable owner notifications)
+  WATI_API_URL: z.string().url().optional(),
+  WATI_API_TOKEN: z.string().optional(),
+
+  // Public app URL for magic links
+  APP_URL: z.string().url().default('https://app.feeflow.in'),
 });
 
 export const env = schema.parse(process.env);

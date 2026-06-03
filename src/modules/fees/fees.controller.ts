@@ -2,6 +2,7 @@ import { createHandler } from '../../utils/handler';
 import { ResponseHelpers } from '../../utils/api-response';
 import {
   recordFeeSchema,
+  bulkRecordFeeSchema,
   updateFeeSchema,
   feeIdParamSchema,
   listFeesQuerySchema,
@@ -37,6 +38,14 @@ export const updateFeeRecord = createHandler(
   async (req, res) => {
     const fee = await FeeService.updateFeeRecord(req.owner!.id, req.params.id, req.body);
     ResponseHelpers.updated(res, 'Fee record updated.', fee);
+  },
+);
+
+export const recordBulkFees = createHandler(
+  { body: bulkRecordFeeSchema },
+  async (req, res) => {
+    const result = await FeeService.recordBulkFees(req.owner!.id, req.body);
+    ResponseHelpers.created(res, `${result.count} payment(s) recorded.`, result);
   },
 );
 
